@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wsieve — WebSocket & XML-RPC Inspector</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="conn-dot" title="Disconnected"></span>
+      <strong>wsieve</strong>
+      <span class="stats-pill" id="stats-pill">0 / 0</span>
+      <span class="drop-pill hidden" id="drop-pill"></span>
+    </div>
+
+    <div class="proto-tabs" id="proto-tabs">
+      <button class="tab-btn active" data-proto="all">All</button>
+      <button class="tab-btn" data-proto="ws">WS</button>
+      <button class="tab-btn" data-proto="xmlrpc">XML-RPC</button>
+      <button class="tab-btn" data-proto="http">HTTP</button>
+    </div>
+
+    <input
+      id="search-input"
+      class="search-input"
+      type="search"
+      placeholder="Filter text (key, value, summary)..."
+      autocomplete="off"
+    />
+
+    <div class="toolbar-actions">
+      <label class="toggle-label" title="Show only pinned columns (hide default summary)">
+        <input type="checkbox" id="only-pinned-chk" />
+        <span>Only pinned cols</span>
+      </label>
+      <label class="toggle-label" title="Keep scrolling to newest messages">
+        <input type="checkbox" id="autoscroll-chk" checked />
+        <span>Follow</span>
+      </label>
+      <button class="btn" id="btn-pause">Pause</button>
+      <button class="btn btn-accent" id="btn-emit-rpc" title="Trigger a mock XML-RPC call to observe resulting WS updates">Emit XML-RPC</button>
+      <button class="btn" id="btn-clear">Clear</button>
+      <a class="btn" id="btn-export" href="/api/export">Export</a>
+    </div>
+  </header>
+
+  <section class="chip-bar" id="chip-bar">
+    <span class="chip-hint">Click any field in the left Facets pane or right JSON tree to filter or pin columns.</span>
+  </section>
+
+  <main class="workspace">
+    <!-- Left: Facets -->
+    <aside class="pane pane-facets">
+      <div class="pane-header">
+        <span>Fields &amp; Values</span>
+        <input id="facet-search" class="mini-input" type="search" placeholder="Find field..." />
+      </div>
+      <div class="pane-body" id="facets-root"></div>
+    </aside>
+
+    <!-- Center: Timeline Table -->
+    <section class="pane pane-table">
+      <div class="pane-header">
+        <span>Timeline (WS + XML-RPC)</span>
+        <span class="muted" id="table-hint">↑/↓ to navigate</span>
+      </div>
+      <div class="table-scroll" id="table-scroll">
+        <table class="msg-table" id="msg-table">
+          <thead id="table-head"></thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Right: Inspector & Diff -->
+    <aside class="pane pane-inspector">
+      <div class="pane-header inspector-header">
+        <div class="inspector-tabs">
+          <button class="tab-btn active" data-itab="tree">Payload</button>
+          <button class="tab-btn" data-itab="diff">Diff <span id="diff-badge" class="badge-muted"></span></button>
+        </div>
+        <div class="inspector-actions" id="inspector-actions"></div>
+      </div>
+      <div class="pane-body" id="inspector-body">
+        <div class="empty-state">Select a message to inspect its JSON tree and diffs.</div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

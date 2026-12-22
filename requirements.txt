@@ -1,0 +1,4 @@
+aiohttp>=3.8
+# Optional performance & live capture packages:
+# orjson>=3.8
+# mitmproxy>=10.0
