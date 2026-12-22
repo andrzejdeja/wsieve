@@ -4,7 +4,7 @@ import {
   appendTableRows,
   updateRowSelectionClasses,
 } from "./table.js";
-import { renderJsonTree } from "./inspector.js";
+import { renderJsonTree, resetPayloadTreeStateForPayload } from "./inspector.js";
 import { renderDiffView } from "./diff.js";
 
 const MAX_DOM_ROWS = 800;
@@ -65,6 +65,11 @@ const state = {
   inspectorTab: "tree",
   selectedDetail: null,
   explicitDiff: null,
+  payloadTreeState: {
+    expanded: new Set(),
+    collapsed: new Set(),
+    embeddedMode: new Map(),
+  },
 };
 
 const els = {
@@ -495,6 +500,18 @@ function renderInspectorPane() {
   });
   els.inspectorActions.appendChild(focusBtn);
 
+  if (state.inspectorTab === "tree") {
+    const resetViewBtn = document.createElement("button");
+    resetViewBtn.className = "btn btn-xs";
+    resetViewBtn.textContent = "Reset view";
+    resetViewBtn.title = "Reset expand/collapse and raw/json overrides for fields in this message";
+    resetViewBtn.addEventListener("click", () => {
+      resetPayloadTreeStateForPayload(ev.payload, state.payloadTreeState);
+      renderInspectorPane();
+    });
+    els.inspectorActions.appendChild(resetViewBtn);
+  }
+
   els.inspectorBody.innerHTML = "";
 
   const meta = document.createElement("div");
@@ -510,7 +527,9 @@ function renderInspectorPane() {
 
   if (state.inspectorTab === "tree") {
     const pathOps = activeDiff ? activeDiff.path_ops : {};
-    els.inspectorBody.appendChild(renderJsonTree(ev.payload, pathOps, inspectorCallbacks));
+    els.inspectorBody.appendChild(
+      renderJsonTree(ev.payload, pathOps, inspectorCallbacks, state.payloadTreeState)
+    );
   } else {
     const label = state.explicitDiff ? "pinned A" : "prev similar";
     els.inspectorBody.appendChild(renderDiffView(activeDiff, label));

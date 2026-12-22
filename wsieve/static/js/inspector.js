@@ -1,15 +1,106 @@
+const MAX_TREE_STATE_ENTRIES = 200;
+
 /**
  * Interactive collapsible JSON tree inspector with inline filter (==, !=)
  * and column pinning (+Col), plus optional diff path highlighting.
+ *
+ * Optionally accepts `treeState` ({ expanded: Set, collapsed: Set, embeddedMode: Map })
+ * to preserve user expand/collapse and raw/json choices across message switches.
  */
-export function renderJsonTree(payload, pathOps, callbacks) {
+export function renderJsonTree(payload, pathOps, callbacks, treeState) {
   const root = document.createElement("div");
   root.className = "json-tree";
-  root.appendChild(buildNode(null, payload, "", pathOps || {}, 0, callbacks));
+  root.appendChild(buildNode(null, payload, "", "", pathOps || {}, 0, callbacks, treeState || null));
   return root;
 }
 
-function buildNode(key, value, path, pathOps, depth, callbacks) {
+/**
+ * Remove expand/collapse and raw/json overrides only for paths present in `payload`.
+ * Leaves overrides for fields unique to other messages untouched.
+ */
+export function resetPayloadTreeStateForPayload(payload, treeState) {
+  if (!treeState) return false;
+  let changed = false;
+
+  const visit = (value, stateKey) => {
+    if (stateKey) {
+      if (treeState.expanded.delete(stateKey)) changed = true;
+      if (treeState.collapsed.delete(stateKey)) changed = true;
+      if (treeState.embeddedMode.delete(stateKey)) changed = true;
+    }
+    if (value !== null && typeof value === "object") {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          visit(value[i], `${stateKey}[${i}]`);
+        }
+      } else {
+        for (const [k, v] of Object.entries(value)) {
+          visit(v, stateKey ? `${stateKey}.${k}` : String(k));
+        }
+      }
+      return;
+    }
+    const embedded = tryParseEmbeddedJson(value);
+    if (embedded !== null) {
+      if (Array.isArray(embedded)) {
+        for (let i = 0; i < embedded.length; i++) {
+          visit(embedded[i], `${stateKey}#json[${i}]`);
+        }
+      } else {
+        for (const [k, v] of Object.entries(embedded)) {
+          visit(v, `${stateKey}#json.${k}`);
+        }
+      }
+    }
+  };
+
+  visit(payload, "");
+  return changed;
+}
+
+function getExpandedState(stateKey, defaultExpanded, treeState) {
+  if (!treeState || !stateKey) return defaultExpanded;
+  if (treeState.expanded.has(stateKey)) return true;
+  if (treeState.collapsed.has(stateKey)) return false;
+  return defaultExpanded;
+}
+
+function setBoundedSetEntry(set, key) {
+  set.add(key);
+  while (set.size > MAX_TREE_STATE_ENTRIES) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+}
+
+function setExpandedState(stateKey, isExpanded, defaultExpanded, treeState) {
+  if (!treeState || !stateKey) return;
+  if (isExpanded === defaultExpanded) {
+    treeState.expanded.delete(stateKey);
+    treeState.collapsed.delete(stateKey);
+  } else if (isExpanded) {
+    treeState.collapsed.delete(stateKey);
+    setBoundedSetEntry(treeState.expanded, stateKey);
+  } else {
+    treeState.expanded.delete(stateKey);
+    setBoundedSetEntry(treeState.collapsed, stateKey);
+  }
+}
+
+function setEmbeddedModeState(stateKey, mode, treeState) {
+  if (!treeState || !stateKey) return;
+  if (mode === "parsed") {
+    treeState.embeddedMode.delete(stateKey);
+    return;
+  }
+  treeState.embeddedMode.set(stateKey, mode);
+  while (treeState.embeddedMode.size > MAX_TREE_STATE_ENTRIES) {
+    const oldest = treeState.embeddedMode.keys().next().value;
+    treeState.embeddedMode.delete(oldest);
+  }
+}
+
+function buildNode(key, value, path, stateKey, pathOps, depth, callbacks, treeState) {
   const wrapper = document.createElement("div");
   wrapper.className = depth === 0 ? "" : "json-node";
 
@@ -27,7 +118,8 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
   toggle.className = "json-toggle";
 
   const childrenBox = document.createElement("div");
-  let expanded = depth < 3;
+  const defaultExpanded = depth < 3;
+  let expanded = getExpandedState(stateKey, defaultExpanded, treeState);
 
   if (isObj) {
     const entries = isArr ? value.map((v, i) => [i, v]) : Object.entries(value);
@@ -52,8 +144,23 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
 
     childrenBox.style.display = expanded ? "block" : "none";
     for (const [childKey, childVal] of entries) {
-      const childPath = isArr ? `${path}[${childKey}]` : path ? `${path}.${childKey}` : String(childKey);
-      childrenBox.appendChild(buildNode(childKey, childVal, childPath, pathOps, depth + 1, callbacks));
+      const childPath = path
+        ? isArr
+          ? `${path}[${childKey}]`
+          : `${path}.${childKey}`
+        : isArr
+        ? ""
+        : depth === 0
+        ? String(childKey)
+        : "";
+      const childStateKey = isArr
+        ? `${stateKey}[${childKey}]`
+        : stateKey
+        ? `${stateKey}.${childKey}`
+        : String(childKey);
+      childrenBox.appendChild(
+        buildNode(childKey, childVal, childPath, childStateKey, pathOps, depth + 1, callbacks, treeState)
+      );
     }
 
     if (entries.length) {
@@ -61,6 +168,7 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
         expanded = !expanded;
         toggle.textContent = expanded ? "▾" : "▸";
         childrenBox.style.display = expanded ? "block" : "none";
+        setExpandedState(stateKey, expanded, defaultExpanded, treeState);
       });
     }
 
@@ -73,8 +181,9 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
   if (embedded !== null) {
     const isEmbeddedArr = Array.isArray(embedded);
     const entries = isEmbeddedArr ? embedded.map((v, i) => [i, v]) : Object.entries(embedded);
-    let mode = "parsed"; // "parsed" | "raw"
-    expanded = depth < 4;
+    const defaultEmbeddedExpanded = depth < 4;
+    let mode = (treeState && stateKey && treeState.embeddedMode.get(stateKey)) || "parsed";
+    expanded = getExpandedState(stateKey, defaultEmbeddedExpanded, treeState);
 
     toggle.textContent = entries.length ? (expanded ? "▾" : "▸") : " ";
     row.appendChild(toggle);
@@ -99,7 +208,7 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
 
     const modeBtn = document.createElement("button");
     modeBtn.className = "btn btn-xs json-mode-btn";
-    modeBtn.textContent = "raw";
+    modeBtn.textContent = mode === "parsed" ? "raw" : "json";
     modeBtn.title = "Toggle between parsed JSON tree and raw string";
     row.appendChild(modeBtn);
 
@@ -120,8 +229,13 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
         return;
       }
       for (const [childKey, childVal] of entries) {
+        const childStateKey = isEmbeddedArr
+          ? `${stateKey}#json[${childKey}]`
+          : `${stateKey}#json.${childKey}`;
         // Sub-paths inside embedded strings aren't indexed server-side yet
-        childrenBox.appendChild(buildNode(childKey, childVal, "", pathOps, depth + 1, callbacks));
+        childrenBox.appendChild(
+          buildNode(childKey, childVal, "", childStateKey, pathOps, depth + 1, callbacks, treeState)
+        );
       }
     };
     renderEmbeddedContent();
@@ -130,16 +244,19 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
       expanded = !expanded;
       toggle.textContent = expanded ? "▾" : "▸";
       childrenBox.style.display = expanded ? "block" : "none";
+      setExpandedState(stateKey, expanded, defaultEmbeddedExpanded, treeState);
     });
 
     modeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       mode = mode === "parsed" ? "raw" : "parsed";
       modeBtn.textContent = mode === "parsed" ? "raw" : "json";
+      setEmbeddedModeState(stateKey, mode, treeState);
       if (!expanded) {
         expanded = true;
         toggle.textContent = "▾";
         childrenBox.style.display = "block";
+        setExpandedState(stateKey, true, defaultEmbeddedExpanded, treeState);
       }
       renderEmbeddedContent();
     });
