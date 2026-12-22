@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import signal
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -138,6 +140,7 @@ async def run_all(args: argparse.Namespace) -> None:
         )
 
     mitm_master: Optional[object] = None
+    mitm_thread: Optional[threading.Thread] = None
     if args.mitm_port is not None:
         try:
             from mitmproxy import options as mitm_options  # type: ignore
@@ -153,16 +156,56 @@ async def run_all(args: argparse.Namespace) -> None:
 
         from wsieve.capture.mitm import MitmCaptureAddon
 
+        connect_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+        wsieve_url = "http://{}:{}".format(connect_host, args.port)
         opts = mitm_options.Options(listen_host="127.0.0.1", listen_port=args.mitm_port)
-        mitm_master = DumpMaster(opts, with_termlog=False, with_dumper=False)
-        addon = MitmCaptureAddon(
-            store=store,
-            target_host=args.mitm_target,
-            capture_http=args.capture_http,
-            wsieve_url="http://{}:{}".format(args.host, args.port),
-        )
-        mitm_master.addons.add(addon)  # type: ignore[attr-defined]
-        bg_tasks.append(asyncio.create_task(mitm_master.run()))  # type: ignore[attr-defined]
+
+        if inspect.iscoroutinefunction(DumpMaster.run):
+            # mitmproxy 7+: DumpMaster.run() is async and shares aiohttp's loop
+            mitm_master = DumpMaster(opts, with_termlog=False, with_dumper=False)
+            addon = MitmCaptureAddon(
+                store=store,
+                target_host=args.mitm_target,
+                capture_http=args.capture_http,
+                wsieve_url=wsieve_url,
+            )
+            mitm_master.addons.add(addon)  # type: ignore[attr-defined]
+            bg_tasks.append(asyncio.create_task(mitm_master.run()))  # type: ignore[attr-defined]
+        else:
+            # mitmproxy 4.x-6.x: DumpMaster.run() is synchronous and needs its own
+            # event loop/thread plus an explicit ProxyServer.
+            from mitmproxy.proxy import config as mitm_proxy_config  # type: ignore
+            from mitmproxy.proxy.server import ProxyServer  # type: ignore
+
+            ready = threading.Event()
+            holder: List[object] = []
+
+            def _run_sync_mitm() -> None:
+                mitm_loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(mitm_loop)
+                master = DumpMaster(opts, with_termlog=False, with_dumper=False)
+                master.server = ProxyServer(mitm_proxy_config.ProxyConfig(opts))
+                addon = MitmCaptureAddon(
+                    store=None,
+                    target_host=args.mitm_target,
+                    capture_http=args.capture_http,
+                    wsieve_url=wsieve_url,
+                )
+                master.addons.add(addon)
+                holder.append(master)
+                ready.set()
+                try:
+                    master.run()
+                finally:
+                    if not mitm_loop.is_closed():
+                        mitm_loop.close()
+
+            mitm_thread = threading.Thread(target=_run_sync_mitm, name="wsieve-mitm", daemon=True)
+            mitm_thread.start()
+            ready.wait(timeout=5.0)
+            if holder:
+                mitm_master = holder[0]
+
         print("wsieve mitmproxy forward proxy listening on 127.0.0.1:{}".format(args.mitm_port))
 
     if use_mock:
@@ -183,6 +226,8 @@ async def run_all(args: argparse.Namespace) -> None:
     finally:
         if mitm_master is not None:
             mitm_master.shutdown()  # type: ignore[attr-defined]
+        if mitm_thread is not None:
+            mitm_thread.join(timeout=3.0)
         for task in bg_tasks:
             task.cancel()
             try:

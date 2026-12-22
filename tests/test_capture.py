@@ -177,6 +177,50 @@ class TestMitmAddonAndIngest(unittest.IsolatedAsyncioTestCase):
         addon.response(rpc_flow)
         self.assertEqual(store.stats()["total_stored"], 6)
 
+    def test_mitm_addon_legacy_v4_websocket_flow(self) -> None:
+        store = CaptureStore()
+        addon = MitmCaptureAddon(
+            store=store,
+            target_host="device.local",
+            capture_http=True,
+            wsieve_url="http://127.0.0.1:8080",
+        )
+
+        # mitmproxy 4.x puts handshake request on `handshake_flow`, messages on
+        # `flow.messages`, and uses integer `type` (1=TEXT, 2=BINARY) with bytes content.
+        other_v4_flow = SimpleNamespace(
+            id="v4-0",
+            handshake_flow=SimpleNamespace(
+                request=SimpleNamespace(pretty_host="example.com", port=443)
+            ),
+            messages=[SimpleNamespace(type=1, from_client=False, content=b'{"type":"ignore"}')],
+        )
+        addon.websocket_message(other_v4_flow)
+        self.assertEqual(store.stats()["total_stored"], 0)
+
+        target_v4_flow = SimpleNamespace(
+            id="v4-1",
+            handshake_flow=SimpleNamespace(
+                request=SimpleNamespace(pretty_host="device.local", port=443)
+            ),
+            messages=[
+                SimpleNamespace(type=1, from_client=False, content=b'{"type":"telemetry","ok":true}'),
+            ],
+        )
+        addon.websocket_message(target_v4_flow)
+        target_v4_flow.messages.append(
+            SimpleNamespace(type=2, from_client=True, content=b"\x01\x02")
+        )
+        addon.websocket_message(target_v4_flow)
+
+        rows = store.query()["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["protocol"], "ws")
+        self.assertEqual(rows[0]["summary"], "telemetry")
+        self.assertEqual(store.get_event(rows[0]["seq"]).payload, {"type": "telemetry", "ok": True})
+        self.assertEqual(rows[1]["protocol"], "ws")
+        self.assertIn("binary", rows[1]["summary"])
+
     async def test_api_ingest_and_jsonl_roundtrip(self) -> None:
         store = CaptureStore()
         app = create_app(store=store, mock_source=None)

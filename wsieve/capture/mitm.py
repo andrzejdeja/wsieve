@@ -174,6 +174,9 @@ class MitmCaptureAddon:
     def _matches_target(self, flow: Any) -> bool:
         req = getattr(flow, "request", None)
         if req is None:
+            handshake_flow = getattr(flow, "handshake_flow", None)
+            req = getattr(handshake_flow, "request", None)
+        if req is None:
             return True
         host = getattr(req, "pretty_host", None) or getattr(req, "host", "") or ""
         port = getattr(req, "port", None)
@@ -241,7 +244,15 @@ class MitmCaptureAddon:
         msg = messages[-1]
         ts_ns = time.time_ns()
         raw_content = getattr(msg, "content", b"")
-        is_text = getattr(msg, "is_text", isinstance(raw_content, str))
+        is_text_attr = getattr(msg, "is_text", None)
+        if is_text_attr is not None:
+            is_text = bool(is_text_attr)
+        else:
+            msg_type = getattr(msg, "type", None)
+            if msg_type is not None:
+                is_text = int(msg_type) == 1  # wsproto Opcode.TEXT (mitmproxy 4.x-6.x)
+            else:
+                is_text = isinstance(raw_content, str)
         from_client = bool(getattr(msg, "from_client", False))
         flow_id = str(getattr(flow, "id", "ws-mitm"))
 
