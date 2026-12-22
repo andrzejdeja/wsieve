@@ -60,6 +60,8 @@
       <div class="pane-body" id="facets-root"></div>
     </aside>
 
+    <div class="pane-resizer" data-resize="facets" title="Drag to resize Fields &amp; Values pane"></div>
+
     <!-- Center: Timeline Table -->
     <section class="pane pane-table">
       <div class="pane-header">
@@ -68,11 +70,14 @@
       </div>
       <div class="table-scroll" id="table-scroll">
         <table class="msg-table" id="msg-table">
+          <colgroup id="table-colgroup"></colgroup>
           <thead id="table-head"></thead>
           <tbody id="table-body"></tbody>
         </table>
       </div>
     </section>
+
+    <div class="pane-resizer" data-resize="inspector" title="Drag to resize Payload pane"></div>
 
     <!-- Right: Inspector & Diff -->
     <aside class="pane pane-inspector">

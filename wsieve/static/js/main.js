@@ -1,4 +1,4 @@
-import { renderFacets } from "./facets.js";
+import { bindFacetEvents, renderFacets } from "./facets.js";
 import {
   renderFullTable,
   appendTableRows,
@@ -8,7 +8,31 @@ import { renderJsonTree } from "./inspector.js";
 import { renderDiffView } from "./diff.js";
 
 const MAX_DOM_ROWS = 800;
+const PANE_STORAGE_KEY = "wsieve.paneWidths";
+const COL_STORAGE_KEY = "wsieve.colWidths";
+const MIN_FACETS_W = 180;
+const MIN_CENTER_W = 260;
+const MIN_INSPECTOR_W = 240;
+const RESIZER_TOTAL_W = 10; // two 5px pane resizers
 
+function loadJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_err) {
+    return fallback;
+  }
+}
+
+function saveJsonStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (_err) {
+    // ignore storage quota errors
+  }
+}
+
+const savedPanes = loadJsonStorage(PANE_STORAGE_KEY, {});
 const state = {
   connected: false,
   paused: false,
@@ -17,6 +41,11 @@ const state = {
   facetSearch: "",
   expandedFacets: new Set(["type", "method"]),
   pinnedColumns: [],
+  paneWidths: {
+    facets: typeof savedPanes.facets === "number" ? savedPanes.facets : 270,
+    inspector: typeof savedPanes.inspector === "number" ? savedPanes.inspector : 420,
+  },
+  colWidths: loadJsonStorage(COL_STORAGE_KEY, {}),
   filter: {
     protocol: "all",
     equals: {},
@@ -52,7 +81,9 @@ const els = {
   chipBar: document.getElementById("chip-bar"),
   facetSearch: document.getElementById("facet-search"),
   facetsRoot: document.getElementById("facets-root"),
+  workspace: document.querySelector(".workspace"),
   tableScroll: document.getElementById("table-scroll"),
+  tableColgroup: document.getElementById("table-colgroup"),
   tableHead: document.getElementById("table-head"),
   tableBody: document.getElementById("table-body"),
   inspectorTabs: document.querySelector(".inspector-tabs"),
@@ -63,6 +94,11 @@ const els = {
 
 let ws = null;
 let searchDebounce = null;
+const FACET_IDLE_MS = 450;
+let facetPointerDown = false;
+let facetIdleTimer = null;
+let facetActiveUntil = 0;
+let pendingFacetFlush = false;
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -95,7 +131,7 @@ function connectWs() {
       state.totalMatching = msg.total_matching ?? state.rows.length;
       state.facets = msg.facets || [];
       renderAllTable();
-      renderFacetsSidebar();
+      renderFacetsSidebar(true);
       updateStatsPill();
       if (state.autoScroll) scrollToBottom();
     } else if (msg.kind === "delta") {
@@ -122,7 +158,7 @@ function connectWs() {
       }
       if (msg.facets) {
         state.facets = msg.facets;
-        renderFacetsSidebar();
+        renderFacetsSidebar(false);
       }
       updateStatsPill();
     }
@@ -180,7 +216,7 @@ const facetCallbacks = {
   onToggleFacetExpand(path) {
     if (state.expandedFacets.has(path)) state.expandedFacets.delete(path);
     else state.expandedFacets.add(path);
-    renderFacetsSidebar();
+    renderFacetsSidebar(true);
   },
   onToggleFilter(path, value, bucket) {
     toggleFilterValue(path, value, bucket);
@@ -193,6 +229,10 @@ const facetCallbacks = {
 const tableCallbacks = {
   onSelectRow(seq) {
     selectEvent(seq);
+  },
+  onResizeColumn(colKey, width, persist) {
+    state.colWidths[colKey] = width;
+    if (persist) saveJsonStorage(COL_STORAGE_KEY, state.colWidths);
   },
 };
 
@@ -246,12 +286,111 @@ async function selectEvent(seq) {
 }
 
 /* Renderers */
-function renderFacetsSidebar() {
-  renderFacets(els.facetsRoot, state.facets, state, facetCallbacks);
+function renderFacetsSidebar(immediate = true) {
+  if (!immediate && (facetPointerDown || Date.now() < facetActiveUntil)) {
+    pendingFacetFlush = true;
+    scheduleFacetFlush();
+    return;
+  }
+  pendingFacetFlush = false;
+  renderFacets(els.facetsRoot, state.facets, state);
+}
+
+function scheduleFacetFlush() {
+  if (facetIdleTimer) clearTimeout(facetIdleTimer);
+  const wait = Math.max(50, facetActiveUntil - Date.now());
+  facetIdleTimer = setTimeout(() => {
+    facetIdleTimer = null;
+    if (!facetPointerDown && pendingFacetFlush) {
+      renderFacetsSidebar(true);
+    }
+  }, wait);
+}
+
+function markFacetInteraction() {
+  facetActiveUntil = Date.now() + FACET_IDLE_MS;
+  if (pendingFacetFlush) scheduleFacetFlush();
 }
 
 function renderAllTable() {
-  renderFullTable(els.tableHead, els.tableBody, state.rows, state, tableCallbacks);
+  renderFullTable(
+    els.tableHead,
+    els.tableBody,
+    state.rows,
+    state,
+    tableCallbacks,
+    els.tableColgroup
+  );
+}
+
+function clampPaneWidths(facetsW, inspectorW) {
+  const totalW = els.workspace.getBoundingClientRect().width || window.innerWidth;
+  const maxSides = Math.max(MIN_FACETS_W + MIN_INSPECTOR_W, totalW - MIN_CENTER_W - RESIZER_TOTAL_W);
+  let left = Math.max(MIN_FACETS_W, Math.round(facetsW));
+  let right = Math.max(MIN_INSPECTOR_W, Math.round(inspectorW));
+  if (left + right > maxSides) {
+    const excess = left + right - maxSides;
+    const leftRoom = left - MIN_FACETS_W;
+    const rightRoom = right - MIN_INSPECTOR_W;
+    const totalRoom = leftRoom + rightRoom;
+    if (totalRoom > 0) {
+      left = Math.round(left - excess * (leftRoom / totalRoom));
+      right = Math.round(right - excess * (rightRoom / totalRoom));
+    } else {
+      left = MIN_FACETS_W;
+      right = MIN_INSPECTOR_W;
+    }
+  }
+  return { facets: left, inspector: right };
+}
+
+function applyPaneWidths(facetsW, inspectorW) {
+  const clamped = clampPaneWidths(facetsW, inspectorW);
+  els.workspace.style.setProperty("--facets-w", `${clamped.facets}px`);
+  els.workspace.style.setProperty("--inspector-w", `${clamped.inspector}px`);
+  return clamped;
+}
+
+function bindPaneResizers() {
+  for (const handle of els.workspace.querySelectorAll(".pane-resizer")) {
+    const side = handle.dataset.resize;
+    handle.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startFacets = state.paneWidths.facets;
+      const startInspector = state.paneWidths.inspector;
+      const current = applyPaneWidths(startFacets, startInspector);
+      handle.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+
+      const onMove = (moveEvt) => {
+        const dx = moveEvt.clientX - startX;
+        const next =
+          side === "facets"
+            ? applyPaneWidths(current.facets + dx, current.inspector)
+            : applyPaneWidths(current.facets, current.inspector - dx);
+        state.paneWidths.facets = next.facets;
+        state.paneWidths.inspector = next.inspector;
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        handle.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        saveJsonStorage(PANE_STORAGE_KEY, state.paneWidths);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    applyPaneWidths(state.paneWidths.facets, state.paneWidths.inspector);
+  });
 }
 
 function renderChipBar() {
@@ -409,7 +548,7 @@ els.searchInput.addEventListener("input", () => {
 
 els.facetSearch.addEventListener("input", () => {
   state.facetSearch = els.facetSearch.value;
-  renderFacetsSidebar();
+  renderFacetsSidebar(true);
 });
 
 els.onlyPinnedChk.addEventListener("change", () => {
@@ -480,5 +619,24 @@ document.addEventListener("keydown", (e) => {
   if (tr) tr.scrollIntoView({ block: "nearest" });
 });
 
+bindFacetEvents(els.facetsRoot, facetCallbacks);
+els.facetsRoot.addEventListener("pointerdown", () => {
+  facetPointerDown = true;
+});
+els.facetsRoot.addEventListener("pointermove", markFacetInteraction);
+els.facetsRoot.addEventListener("scroll", markFacetInteraction, true);
+window.addEventListener("pointerup", () => {
+  if (!facetPointerDown) return;
+  facetPointerDown = false;
+  if (pendingFacetFlush) renderFacetsSidebar(true);
+});
+window.addEventListener("pointercancel", () => {
+  if (!facetPointerDown) return;
+  facetPointerDown = false;
+  if (pendingFacetFlush) renderFacetsSidebar(true);
+});
+
+bindPaneResizers();
+applyPaneWidths(state.paneWidths.facets, state.paneWidths.inspector);
 renderChipBar();
 connectWs();
