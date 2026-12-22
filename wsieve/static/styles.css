@@ -569,6 +569,35 @@ body.is-resizing {
   color: #808080;
 }
 
+.json-embedded-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--rpc);
+  background: rgba(215, 186, 125, 0.14);
+  border: 1px solid rgba(215, 186, 125, 0.35);
+  border-radius: 3px;
+  padding: 0 4px;
+  line-height: 1.4;
+}
+
+.json-mode-btn {
+  opacity: 0.75;
+}
+.json-mode-btn:hover {
+  opacity: 1;
+}
+
+.json-embedded-box {
+  border-left: 1px dashed rgba(215, 186, 125, 0.35);
+  margin-left: 5px;
+}
+
+.json-embedded-raw {
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 2px 4px;
+}
+
 .node-tools {
   margin-left: auto;
   display: inline-flex;

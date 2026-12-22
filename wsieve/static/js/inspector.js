@@ -69,6 +69,86 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
     return wrapper;
   }
 
+  const embedded = tryParseEmbeddedJson(value);
+  if (embedded !== null) {
+    const isEmbeddedArr = Array.isArray(embedded);
+    const entries = isEmbeddedArr ? embedded.map((v, i) => [i, v]) : Object.entries(embedded);
+    let mode = "parsed"; // "parsed" | "raw"
+    expanded = depth < 4;
+
+    toggle.textContent = entries.length ? (expanded ? "▾" : "▸") : " ";
+    row.appendChild(toggle);
+
+    if (key !== null) {
+      const kSpan = document.createElement("span");
+      kSpan.className = "json-key";
+      kSpan.textContent = `${key}: `;
+      row.appendChild(kSpan);
+    }
+
+    const badge = document.createElement("span");
+    badge.className = "json-embedded-badge";
+    badge.textContent = "JSON";
+    badge.title = "Parsed from JSON-encoded string";
+    row.appendChild(badge);
+
+    const preview = document.createElement("span");
+    preview.className = "muted";
+    preview.textContent = isEmbeddedArr ? `Array(${entries.length})` : `{${entries.length} keys}`;
+    row.appendChild(preview);
+
+    const modeBtn = document.createElement("button");
+    modeBtn.className = "btn btn-xs json-mode-btn";
+    modeBtn.textContent = "raw";
+    modeBtn.title = "Toggle between parsed JSON tree and raw string";
+    row.appendChild(modeBtn);
+
+    if (path) {
+      row.appendChild(buildTools(path, formatScalar(value), true, callbacks));
+    }
+
+    childrenBox.className = "json-embedded-box";
+    childrenBox.style.display = expanded ? "block" : "none";
+
+    const renderEmbeddedContent = () => {
+      childrenBox.replaceChildren();
+      if (mode === "raw") {
+        const rawEl = document.createElement("div");
+        rawEl.className = "json-node json-str json-embedded-raw";
+        rawEl.textContent = `"${value}"`;
+        childrenBox.appendChild(rawEl);
+        return;
+      }
+      for (const [childKey, childVal] of entries) {
+        // Sub-paths inside embedded strings aren't indexed server-side yet
+        childrenBox.appendChild(buildNode(childKey, childVal, "", pathOps, depth + 1, callbacks));
+      }
+    };
+    renderEmbeddedContent();
+
+    toggle.addEventListener("click", () => {
+      expanded = !expanded;
+      toggle.textContent = expanded ? "▾" : "▸";
+      childrenBox.style.display = expanded ? "block" : "none";
+    });
+
+    modeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      mode = mode === "parsed" ? "raw" : "parsed";
+      modeBtn.textContent = mode === "parsed" ? "raw" : "json";
+      if (!expanded) {
+        expanded = true;
+        toggle.textContent = "▾";
+        childrenBox.style.display = "block";
+      }
+      renderEmbeddedContent();
+    });
+
+    wrapper.appendChild(row);
+    wrapper.appendChild(childrenBox);
+    return wrapper;
+  }
+
   toggle.textContent = " ";
   row.appendChild(toggle);
 
@@ -90,6 +170,23 @@ function buildNode(key, value, path, pathOps, depth, callbacks) {
 
   wrapper.appendChild(row);
   return wrapper;
+}
+
+function tryParseEmbeddedJson(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 2) return null;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (!((first === "{" && last === "}") || (first === "[" && last === "]"))) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === "object" ? parsed : null;
+  } catch (_err) {
+    return null;
+  }
 }
 
 function buildTools(path, scalarVal, canFilterValue, callbacks) {
